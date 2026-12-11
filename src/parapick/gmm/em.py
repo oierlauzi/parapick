@@ -20,6 +20,15 @@ A finite ``log_background`` adds a uniform *background* density ``π_0 / A_i`` o
 image (area ``A_i``). It is an extra, uncapped column of the soft assignment that absorbs
 false-positive picks, so they no longer inflate ``σ_i`` or spawn spurious components. ``π_0``
 is re-estimated jointly with the component weights. ``log_background = -inf`` disables it.
+
+Scores of the detections
+------------------------
+Optionally, the figure of merit ``s_ij`` that the picker gave each detection is modelled too:
+on every tilt, it is Gaussian with one mean for the detections of particles and another for
+the background, and a common variance. The odds of a detection being a particle and not
+background are then multiplied by ``exp(β_i (s_ij - c_i))``, where the slope ``β_i`` and the
+centre ``c_i`` follow from those means and variance, re-estimated at every M-step. A picker
+whose scores say nothing gets ``β_i = 0``, which is the model without scores.
 """
 
 from __future__ import annotations
@@ -58,6 +67,8 @@ class Observations(NamedTuple):
     """``(N, 2, 3)`` projection matrices ``P_i``. Padding tilts are zero."""
     log_area: jax.Array
     """``(N,)`` log of the image area ``A_i`` (Å²) for the background density."""
+    scores: jax.Array | None = None
+    """``(N, M)`` figure of merit ``s_ij`` of the detections, to model it (see the module)."""
 
 
 class Hyperparameters(NamedTuple):
@@ -92,6 +103,10 @@ class EMState(NamedTuple):
     """Mean displacement of the surviving components in the last iteration."""
     iteration: jax.Array
     converged: jax.Array
+    score_slope: jax.Array | float = 0.0
+    """``(N,)`` log-odds ``β_i`` of a detection being a particle, per unit of its score."""
+    score_centre: jax.Array | float = 0.0
+    """``(N,)`` score ``c_i`` at which those log-odds are zero."""
 
     @property
     def active(self) -> jax.Array:
@@ -112,6 +127,9 @@ class TiltStatistics(NamedTuple):
     """Scalar responsibility mass taken by the background."""
     log_likelihood: jax.Array
     """Scalar ``Σ_j log(π_0/A_i + Σ_k π_k N(ŷ_ij | P_i μ_k, σ_i² I))``."""
+    score_moments: jax.Array
+    """``(4,)`` ``Σ_j ρ_j s_j``, ``Σ_j ρ_j``, ``Σ_j s_j`` and ``Σ_j s_j²``, where ``ρ_j`` is the
+    responsibility of the components for detection ``j``. Zero without scores."""
 
 
 def tilt_statistics(
@@ -124,10 +142,15 @@ def tilt_statistics(
     detections: jax.Array,
     mask: jax.Array,
     sinkhorn_iterations: int,
+    scores: jax.Array | None = None,
+    score_slope: jax.Array | float = 0.0,
+    score_centre: jax.Array | float = 0.0,
 ) -> TiltStatistics:
     """E-step for one tilt, reduced to sufficient statistics.
 
-    Computes the distances and the capped Sinkhorn responsibilities.
+    Computes the distances and the capped Sinkhorn responsibilities. With ``scores``, the
+    ``(M,)`` figures of merit of the detections, the kernel of the components is multiplied
+    by ``exp(score_slope (scores - score_centre))``.
     """
     n_components = means.shape[0]
     projected = means @ projection.T  # (K, 2)
@@ -135,6 +158,8 @@ def tilt_statistics(
     d2 = jnp.sum(residuals * residuals, axis=-1)  # (M, K)
     log_norm = _LOG_2PI + jnp.log(sigma2)
     log_kernel = log_weights[None, :] - d2 / (2.0 * sigma2)
+    if scores is not None:
+        log_kernel = log_kernel + (score_slope * (scores - score_centre))[:, None]
     # The background, expressed relative to the components' unnormalised Gaussian.
     log_bg = jnp.broadcast_to(log_background + log_norm - log_area, (d2.shape[0], 1))
     full_kernel = jnp.concatenate([log_kernel, log_bg], axis=1)
@@ -149,7 +174,36 @@ def tilt_statistics(
         squared_error=jnp.sum(r * d2),
         background=jnp.sum(r_full[:, n_components]),
         log_likelihood=jnp.sum(jnp.where(mask, row_ll, 0.0)),
+        score_moments=_score_moments(r, scores, mask),
     )
+
+
+def _score_moments(r: jax.Array, scores: jax.Array | None, mask: jax.Array) -> jax.Array:
+    if scores is None:
+        return jnp.zeros(4, dtype=r.dtype)
+    held = jnp.sum(r, axis=1)
+    valid = jnp.where(mask, scores, 0.0)
+    return jnp.stack([jnp.sum(held * valid), jnp.sum(held), jnp.sum(valid), jnp.sum(valid * valid)])
+
+
+def _score_model(moments: jax.Array, count: jax.Array, eps: float) -> tuple[jax.Array, jax.Array]:
+    """Slope and centre of the log-odds of every tilt, from its ``(N, 4)`` score moments.
+
+    Two Gaussians of common variance, for the detections held by the components and for the
+    rest, have log-odds linear in the score. The slope is never negative: a higher score
+    cannot count against a detection. Tilts whose detections are (almost) all on one side
+    keep the model without scores.
+    """
+    held_sum, held, total, total2 = (moments[:, a] for a in range(4))
+    free = count - held
+    usable = (held > 1.0) & (free > 1.0)
+    mean_held = held_sum / jnp.where(usable, held, 1.0)
+    mean_free = (total - held_sum) / jnp.where(usable, free, 1.0)
+    variance = (total2 - held * mean_held**2 - free * mean_free**2) / jnp.maximum(count, 1.0)
+    usable &= variance > eps * total2 / jnp.maximum(count, 1.0)
+    slope = jnp.where(usable, (mean_held - mean_free) / jnp.where(usable, variance, 1.0), 0.0)
+    centre = jnp.where(usable, 0.5 * (mean_held + mean_free), 0.0)
+    return jnp.maximum(slope, 0.0), centre
 
 
 def em_step(
@@ -165,9 +219,13 @@ def em_step(
     dtype = means.dtype
     tiny = jnp.finfo(dtype).tiny
 
+    use_scores = observations.scores is not None
+    score_slope = jnp.broadcast_to(jnp.asarray(state.score_slope, dtype=dtype), sigma2.shape)
+    score_centre = jnp.broadcast_to(jnp.asarray(state.score_centre, dtype=dtype), sigma2.shape)
+
     # E-step, one tilt at a time: memory is O(M K) instead of O(N M K).
     def scan_tilt(carry: None, tilt: tuple[jax.Array, ...]) -> tuple[None, TiltStatistics]:
-        s2, log_area, projection, detections, mask = tilt
+        s2, log_area, projection, detections, mask, *score_model = tilt
         return carry, tilt_statistics(
             means,
             log_weights,
@@ -178,19 +236,19 @@ def em_step(
             detections,
             mask,
             sinkhorn_iterations,
+            *score_model,
         )
 
-    _, stats = jax.lax.scan(
-        scan_tilt,
-        None,
-        (
-            sigma2,
-            observations.log_area,
-            observations.projections,
-            observations.detections,
-            observations.mask,
-        ),
+    per_tilt: tuple[jax.Array, ...] = (
+        sigma2,
+        observations.log_area,
+        observations.projections,
+        observations.detections,
+        observations.mask,
     )
+    if observations.scores is not None:
+        per_tilt += (observations.scores, score_slope, score_centre)
+    _, stats = jax.lax.scan(scan_tilt, None, per_tilt)
 
     # Means: (Σ_i n_ik/σ_i² PᵢᵀPᵢ + εI) μ_k = Σ_i Pᵢᵀ (Σ_j r_ijk ŷ_ij) / σ_i².
     inv_s2 = 1.0 / sigma2
@@ -238,6 +296,14 @@ def em_step(
     new_sigma2 = jnp.maximum(new_sigma2, jnp.maximum(floor, state.sigma2_floor))
     new_floor = state.sigma2_floor * hyper.annealing**2
 
+    # Scores: only against a background, which is what a low score makes more likely.
+    new_slope, new_centre = score_slope, score_centre
+    if use_scores:
+        count = jnp.sum(observations.mask, axis=1).astype(dtype)
+        slope, centre = _score_model(stats.score_moments, count, float(jnp.finfo(dtype).eps))
+        new_slope = jnp.where(use_background, slope, 0.0)
+        new_centre = jnp.where(use_background, centre, 0.0)
+
     displacement = jnp.linalg.norm(new_means - means, axis=-1)
     n_survive = jnp.sum(survive)
     delta = jnp.sum(jnp.where(survive, displacement, 0.0)) / jnp.maximum(n_survive, 1)
@@ -254,6 +320,8 @@ def em_step(
         delta=delta,
         iteration=state.iteration + 1,
         converged=converged,
+        score_slope=new_slope,
+        score_centre=new_centre,
     )
 
 
@@ -274,4 +342,10 @@ def fit(
     def body(state: EMState) -> EMState:
         return em_step(state, observations, hyper, sinkhorn_iterations)
 
+    # One slope and centre per tilt, whatever the caller gave: the loop keeps its shapes.
+    shape, dtype = initial.sigma2.shape, initial.sigma2.dtype
+    initial = initial._replace(
+        score_slope=jnp.broadcast_to(jnp.asarray(initial.score_slope, dtype=dtype), shape),
+        score_centre=jnp.broadcast_to(jnp.asarray(initial.score_centre, dtype=dtype), shape),
+    )
     return jax.lax.while_loop(cond, body, initial)

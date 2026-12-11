@@ -130,6 +130,9 @@ class BoundPicks:
     rows
         Optional ``(M,)`` row of each pick in the :class:`PickTable` it was read from, so that
         results can be traced back to the input picks.
+    pixel_size
+        Pixel size (Å/px) of the images the picks were made on, if known: their coordinates
+        are no more precise than that.
     """
 
     tilt_series: str
@@ -137,6 +140,7 @@ class BoundPicks:
     coordinates: NDArray[np.float64]
     scores: NDArray[np.float64] | None = None
     rows: NDArray[np.intp] | None = None
+    pixel_size: float | None = None
 
     def __len__(self) -> int:
         return int(self.coordinates.shape[0])
@@ -150,6 +154,14 @@ class BoundPicks:
         order = self.tilt_order()
         counts = np.bincount(self.tilt_indices, minlength=n_tilts)
         return list(np.split(self.coordinates[order], np.cumsum(counts)[:-1]))
+
+    def scores_per_tilt(self, n_tilts: int) -> list[NDArray[np.float64]] | None:
+        """Split the scores into one ``(M_i,)`` array per tilt, as :meth:`per_tilt`."""
+        if self.scores is None:
+            return None
+        order = self.tilt_order()
+        counts = np.bincount(self.tilt_indices, minlength=n_tilts)
+        return list(np.split(self.scores[order], np.cumsum(counts)[:-1]))
 
 
 @dataclass(frozen=True, eq=False)

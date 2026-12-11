@@ -41,6 +41,8 @@ class PaddedDetections:
     """``(N_pad,)`` area (Å²) of the bounding box of each tilt's detections (1 for padding)."""
     n_tilts: int
     """Number of real tilts ``N``."""
+    scores: NDArray[np.float64] | None = None
+    """``(N_pad, M_pad)`` figure of merit of each detection (0 for padding), if given."""
 
 
 def pad_detections(
@@ -49,6 +51,7 @@ def pad_detections(
     *,
     use_buckets: bool = True,
     min_extent: float = 1.0,
+    scores: Sequence[NDArray[np.float64]] | None = None,
 ) -> PaddedDetections:
     """Pad one ``(M_i, 2)`` array per tilt to a common ``(N_pad, M_pad, 2)`` array.
 
@@ -62,6 +65,8 @@ def pad_detections(
         Round ``M`` up to a power of two and ``N`` up to a multiple of 8.
     min_extent
         Lower bound (Å) on each side of the bounding box used to compute the image areas.
+    scores
+        Optional ``(M_i,)`` figures of merit of the detections of each tilt.
     """
     n_tilts = len(detections)
     if projections.shape != (n_tilts, 2, 3):
@@ -84,4 +89,11 @@ def pad_detections(
         if count:
             extent = np.ptp(np.asarray(tilt), axis=0)
             areas[i] = max(float(np.prod(np.maximum(extent, min_extent))), 1.0)
-    return PaddedDetections(padded, mask, padded_projections, areas, n_tilts)
+    padded_scores = None
+    if scores is not None:
+        if [int(np.shape(s)[0]) for s in scores] != counts:
+            raise ValueError("Expected one score per detection on every tilt")
+        padded_scores = np.zeros((n_pad, m_pad))
+        for i, (values, count) in enumerate(zip(scores, counts, strict=True)):
+            padded_scores[i, :count] = values
+    return PaddedDetections(padded, mask, padded_projections, areas, n_tilts, padded_scores)

@@ -95,9 +95,18 @@ class TiltSeriesLocalization:
             "elapsed_seconds": round(self.elapsed, 3),
             "assigned_picks": None if self.assignments is None else len(self.assignments),
             "tilts": [
-                {"tilt_id": tilt_id, "n_picks": int(n), "sigma_angst": float(s)}
-                for tilt_id, n, s in zip(
-                    self.tilt_series.tilt_ids, self.picks_per_tilt, fit.sigmas, strict=True
+                {
+                    "tilt_id": tilt_id,
+                    "n_picks": int(n),
+                    "sigma_angst": float(s),
+                    **({} if slope is None else {"score_log_odds_slope": float(slope)}),
+                }
+                for tilt_id, n, s, slope in zip(
+                    self.tilt_series.tilt_ids,
+                    self.picks_per_tilt,
+                    fit.sigmas,
+                    fit.score_slopes if fit.score_slopes is not None else [None] * len(fit.sigmas),
+                    strict=True,
                 )
             ],
         }
@@ -198,8 +207,22 @@ def localize_tilt_series(
     # Remove each tilt's translation: ŷ_ij = y_ij - t_i.
     detections = [d - t for d, t in zip(per_tilt, tilt_series.translations, strict=True)]
     box = _resolve_box(tilt_series, detections, config)
+    min_sigma = config.resolve_min_sigma(picks.pixel_size or tilt_series.pixel_size)
+    logger.debug("%s: per-tilt sigma >= %.2f A", tilt_series.name, min_sigma)
     start = time.perf_counter()
-    fit = fitter.fit(detections, tilt_series.projections, box, seed=seed)
+    scores = None
+    if config.use_pick_scores:
+        scores = picks.scores_per_tilt(tilt_series.n_tilts)
+        if scores is None and len(picks):
+            raise ValueError(f"The picks of {tilt_series.name} have no scores to use")
+    fit = fitter.fit(
+        detections,
+        tilt_series.projections,
+        box,
+        seed=seed,
+        min_sigma=min_sigma,
+        **({} if scores is None else {"scores": scores}),
+    )
     elapsed = time.perf_counter() - start
     counts = np.array([len(d) for d in per_tilt], dtype=np.intp)
     logger.info(
@@ -212,7 +235,7 @@ def localize_tilt_series(
         "" if fit.converged else ", NOT converged",
         elapsed,
     )
-    assignments = _assign(tilt_series, picks, fit, detections, config, assignment_threshold)
+    assignments = _assign(tilt_series, picks, fit, detections, config, assignment_threshold, scores)
     return TiltSeriesLocalization(tilt_series, fit, counts, elapsed, assignments)
 
 
@@ -223,6 +246,7 @@ def _assign(
     detections: Sequence[NDArray[np.float64]],
     config: LocalizeConfig,
     threshold: float,
+    scores: Sequence[NDArray[np.float64]] | None = None,
 ) -> PickAssignments:
     """Hard-assign the picks to the particles and trace them back to the input rows."""
     per_tilt = assign_detections(
@@ -231,6 +255,7 @@ def _assign(
         tilt_series.projections,
         threshold=threshold,
         sinkhorn_iterations=config.sinkhorn_iterations,
+        scores=scores,
     )
     # ``detections`` follow ``picks.tilt_order()``.
     order = picks.tilt_order()

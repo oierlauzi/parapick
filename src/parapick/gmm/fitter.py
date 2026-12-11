@@ -42,6 +42,11 @@ class GMMFit:
     n_iterations: int
     converged: bool
     n_initial_components: int
+    score_slopes: NDArray[np.float64] | None = None
+    """``(N,)`` log-odds of a pick being a particle per unit of its score, if scores were
+    modelled (see :mod:`parapick.gmm.em`)."""
+    score_centres: NDArray[np.float64] | None = None
+    """``(N,)`` score at which those log-odds are zero."""
 
     @property
     def n_components(self) -> int:
@@ -60,6 +65,8 @@ class Fitter(Protocol):
         box: tuple[float, float, float],
         *,
         seed: int = 0,
+        min_sigma: float | None = None,
+        scores: Sequence[NDArray[np.float64]] | None = None,
     ) -> GMMFit:
         """Fit the model.
 
@@ -73,6 +80,11 @@ class Fitter(Protocol):
             Size of the initialisation box in Å, centred on the origin.
         seed
             Seed of the random initialisation.
+        min_sigma
+            Lower bound of the per-tilt standard deviations (Å). Overrides the configuration.
+        scores
+            Optional ``(M_i,)`` figures of merit of the detections of each tilt, higher for
+            the more reliable ones. If given, they inform which detections are background.
         """
         ...
 
@@ -109,6 +121,8 @@ class EMFitter:
         box: tuple[float, float, float],
         *,
         seed: int = 0,
+        min_sigma: float | None = None,
+        scores: Sequence[NDArray[np.float64]] | None = None,
     ) -> GMMFit:
         """Fit the mixture. See :meth:`Fitter.fit`."""
         config = self.config
@@ -118,15 +132,30 @@ class EMFitter:
         if n_tilts == 0 or sum(len(d) for d in detections) == 0:
             return self._empty(n_tilts)
 
-        padded = pad_detections(detections, projections)
+        score_mean, score_scale = 0.0, 1.0
+        if scores is not None:
+            scores = [np.asarray(s, dtype=np.float64).reshape(-1) for s in scores]
+            # Standardised, so that their moments keep their precision in single precision
+            pooled = np.concatenate(scores)
+            score_mean = float(pooled.mean())
+            score_scale = float(pooled.std()) or 1.0
+            scores = [(s - score_mean) / score_scale for s in scores]
+        padded = pad_detections(detections, projections, scores=scores)
         max_picks = max(len(d) for d in detections)
-        n_components = config.resolve_n_components(max_picks)
+        n_components = config.resolve_n_components(
+            max_picks, getattr(self.initializer, "overcomplete_factor", None)
+        )
         if config.n_components is None:
             n_components = fine_bucket(n_components)
         box_array = np.asarray(box, dtype=np.float64)
         rng = np.random.default_rng(seed)
         means0 = self.initializer(rng, n_components, box_array, detections, projections)
-        sigma0 = config.resolve_init_sigma(box)
+        # An initialiser that places the centres near the picks says how near (e.g. back-projection)
+        suggested = getattr(self.initializer, "sigma", None)
+        if config.init_sigma is None and suggested is not None:
+            sigma0 = max(float(suggested), min_sigma or config.min_sigma or 0.0)
+        else:
+            sigma0 = config.resolve_init_sigma(box)
 
         logger.debug(
             "EM fit: N=%d tilts, M_max=%d picks, K0=%d components, sigma0=%.1f A",
@@ -138,8 +167,10 @@ class EMFitter:
         placement = (
             jax.default_device(self.device) if self.device is not None else contextlib.nullcontext()
         )
-        with placement:
-            state = self._run(padded, means0, sigma0)
+        # Full precision: on recent GPUs, matrix products default to TF32 (about 1e-3 relative
+        # error), a noise of several Å on the means that keeps the fit from converging.
+        with placement, jax.default_matmul_precision("highest"):
+            state = self._run(padded, means0, sigma0, min_sigma)
 
         active = np.isfinite(np.asarray(state.log_weights))
         sigmas = np.sqrt(np.asarray(state.sigma2, dtype=np.float64)[:n_tilts])
@@ -158,6 +189,13 @@ class EMFitter:
             n_iterations=int(state.iteration),
             converged=bool(state.converged),
             n_initial_components=n_components,
+            score_slopes=None
+            if scores is None
+            else np.asarray(state.score_slope, dtype=np.float64)[:n_tilts] / score_scale,
+            score_centres=None
+            if scores is None
+            else np.asarray(state.score_centre, dtype=np.float64)[:n_tilts] * score_scale
+            + score_mean,
         )
 
     def _run(
@@ -165,6 +203,7 @@ class EMFitter:
         padded: PaddedDetections,
         means0: NDArray[np.float64],
         sigma0: float,
+        min_sigma: float | None = None,
     ) -> em.EMState:
         config = self.config
         dtype = jnp.result_type(float)
@@ -174,12 +213,16 @@ class EMFitter:
             mask=jnp.asarray(padded.mask),
             projections=jnp.asarray(padded.projections, dtype=dtype),
             log_area=jnp.asarray(np.log(padded.areas), dtype=dtype),
+            scores=None if padded.scores is None else jnp.asarray(padded.scores, dtype=dtype),
         )
         hyper = em.Hyperparameters(
             alpha=jnp.asarray(config.alpha, dtype=dtype),
             tolerance=jnp.asarray(config.tolerance, dtype=dtype),
             regularization=jnp.asarray(config.regularization, dtype=dtype),
-            min_sigma2=jnp.asarray(config.min_sigma**2, dtype=dtype),
+            min_sigma2=jnp.asarray(
+                (min_sigma if min_sigma is not None else config.min_sigma or 0.0) ** 2,
+                dtype=dtype,
+            ),
             annealing=jnp.asarray(config.annealing, dtype=dtype),
         )
         background = config.background_fraction
