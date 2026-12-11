@@ -67,6 +67,7 @@ def assign_detections(
     *,
     threshold: float = 0.5,
     sinkhorn_iterations: int = 16,
+    scores: Sequence[NDArray[np.float64]] | None = None,
 ) -> list[TiltAssignment]:
     """Assign each centred detection to at most one fitted component.
 
@@ -82,6 +83,8 @@ def assign_detections(
         Minimum responsibility for a detection to be assigned.
     sinkhorn_iterations
         Iterations of the capped Sinkhorn E-step.
+    scores
+        The ``(M_i,)`` figures of merit of the detections, if the fit modelled them.
     """
     if not 0.0 <= threshold <= 1.0:
         raise ValueError("threshold must be in [0, 1]")
@@ -100,9 +103,16 @@ def assign_detections(
     areas = pad_detections(detections, projections, use_buckets=False).areas
     capped = np.arange(n_components + 1) < n_components
 
+    log_odds: list[NDArray[np.float64] | None] = [None] * len(detections)
+    if scores is not None and fit.score_slopes is not None and fit.score_centres is not None:
+        log_odds = [
+            slope * (np.asarray(s, dtype=np.float64).reshape(-1) - centre)
+            for s, slope, centre in zip(scores, fit.score_slopes, fit.score_centres, strict=True)
+        ]
+
     out = []
-    for points, projection, sigma, area in zip(
-        detections, projections, fit.sigmas, areas, strict=True
+    for points, projection, sigma, area, odds in zip(
+        detections, projections, fit.sigmas, areas, log_odds, strict=True
     ):
         n = len(points)
         if n == 0 or not np.isfinite(sigma) or sigma <= 0:
@@ -113,6 +123,8 @@ def assign_detections(
         residuals = points[:, None, :] - projected[None, :, :]  # (M, K, 2)
         d2 = np.sum(residuals * residuals, axis=-1)
         log_kernel = log_weights[None, :] - d2 / (2.0 * sigma2)
+        if odds is not None:
+            log_kernel = log_kernel + odds[:, None]
         log_norm = np.log(2.0 * np.pi * sigma2)
         log_bg = np.full((n, 1), log_background + log_norm - np.log(area))
         full = np.concatenate([log_kernel, log_bg], axis=1)

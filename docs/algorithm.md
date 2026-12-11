@@ -33,6 +33,7 @@ rotation into `P_i` and uses `ŷ_ij = y_ij − t_i`. Squared distances are uncha
 | Annealing | `σ_i² ← max(σ_i², τ)`, `τ ← γ² τ` | `gmm/em.py::em_step` |
 | Weights, pruning | `π_k ∝ max(0, n_k + α − 1)`, `π_0 ∝ n_0` (Dirichlet MAP) | `gmm/em.py::em_step` |
 | Informed initialisation | picks of the least tilted image lifted to random depths | `gmm/initialization.py::LiftedPicksInitializer` |
+| Back-projected initialisation | local maxima of `V(x) = Σ_i Σ_j exp(−‖P_i x + t_i − y_ij‖² / 2τ²)` | `gmm/initialization.py::BackProjectedInitializer` |
 | Merging | greedy, by decreasing `n_k`, within `ρ = 5 · median σ_i` | `gmm/postprocess.py::merge_duplicates` |
 | Score | `s_k = n_k / N`, after merging | `gmm/fitter.py::EMFitter.fit` |
 
@@ -58,7 +59,11 @@ matches it to numerical precision.
   displacement of the surviving components is below `tolerance` (Å), no component was pruned
   in that iteration, and annealing has finished. Otherwise it stops after `max_iterations`.
 - **Initial K.** `K⁽⁰⁾ = overcomplete_factor × max_i M_i`. The cap of one detection per
-  tilt means at least `max_i M_i` components are needed.
+  tilt means at least `max_i M_i` components are needed. The factor is 4 for the lifted and
+  uniform initialisations, whose random centres need the excess for some to land near every
+  particle, and 1 for `--init backprojected`, whose centres already are the positions best
+  supported by the picks. There, spare components settle on chance agreements of false
+  positives and take picks from the particles next to them.
 
 ## Robustness components
 
@@ -85,10 +90,41 @@ can be switched off for ablations. Switching off all of them leaves the plain EM
    are back-projected along the viewing direction, at a random depth inside the box, so most
    initial components start on the ray of a real particle. Uniform initialisation in the
    box is available as `--init uniform`.
+   `--init backprojected` (`BackProjectedInitializer`) instead back-projects the picks of
+   all the tilts: every pick votes for the points that project within a tolerance of it (a
+   quarter of the median distance between neighbouring picks), and the components start at
+   the highest local maxima of the votes, with the tolerance as the initial `σ`. *Why:* when
+   most picks of every tilt are false (e.g. template matching of low-dose tilts), few lifted
+   components land near a particle, and a `σ⁽⁰⁾` of a fraction of the box lets the false picks
+   pull every component; the positions that many tilts agree on are a start the fit only has
+   to refine.
 4. **Duplicate merging**, `merge_distance`. After the fit, components closer than
    `5 × median σ_i` are merged (support-weighted mean, summed support). They are duplicates
    of one particle that took its detections on different tilts. Set it to about the
    particle radius for best results.
+
+## Scores of the picks (optional)
+
+`--use-pick-scores` (`LocalizeConfig.use_pick_scores`) also models the figure of merit `s_ij`
+that the picker gave each pick. On every tilt, it is Gaussian with mean `m_i¹` for the picks
+of particles and `m_i⁰` for the background, and a common variance `v_i`. The kernel of the
+components is then multiplied by
+
+```
+exp(β_i (s_ij − c_i)),    β_i = (m_i¹ − m_i⁰) / v_i,    c_i = (m_i¹ + m_i⁰) / 2
+```
+
+before the capped Sinkhorn scaling, so a pick with a low score is more likely to go to the
+background. The M-step re-estimates the two means and the variance of each tilt from the
+responsibilities: `m_i¹` over the mass held by the components, `m_i⁰` over the rest. `β_i` is
+never negative, and it is 0 when the scores do not separate the two groups, which is the
+model without scores. The fitted `β_i` are in the report (`score_log_odds_slope`).
+
+*Why:* a picker run permissively, to miss few particles on low-dose tilts, returns mostly
+false positives, and treating them all alike lets the many weak ones outvote the few strong
+ones. The alternative, a threshold on the score, has to be chosen by hand and discards the
+weak picks of real particles. It needs the background term, and scores that are higher for
+the more reliable picks.
 
 ## Confidence scores
 

@@ -79,6 +79,32 @@ def test_full_pipeline(tmp_path, simulated, capsys):
     assert len(pp.read_particles(out2 / "particles.star")) > 0
 
 
+def test_localize_with_pick_scores(tmp_path, simulated, caplog):
+    import starfile
+
+    tomograms = str(simulated / "tomograms.star")
+    picks = starfile.read(simulated / "picks.star")
+    assert "rlnAutopickFigureOfMerit" not in picks
+    args = ["localize", "--tomograms", tomograms, "--device", "cpu", "-q",
+            "--init", "backprojected", "--use-pick-scores"]  # fmt: skip
+    # Picks without scores cannot be weighed by them
+    assert main([*args, "--picks", str(simulated / "picks.star"), "-o", str(tmp_path / "a")]) == 1
+    assert "no scores" in caplog.text
+    assert main([*args, "--picks", str(simulated / "picks.star"), "-o", str(tmp_path / "a"),
+                 "--no-background"]) == 1  # fmt: skip
+    assert "use_pick_scores" in caplog.text
+
+    picks["rlnAutopickFigureOfMerit"] = 1.0 + 0.1 * (picks.index % 7)
+    scored = tmp_path / "scored.star"
+    starfile.write({"picks": picks}, scored)
+    out = tmp_path / "b"
+    assert main([*args, "--picks", str(scored), "-o", str(out), "--write-assignments"]) == 0
+    report = json.loads((out / "localize_report.json").read_text())
+    tilts = report["tilt_series"][0]["tilts"]
+    assert all(tilt["score_log_odds_slope"] >= 0 for tilt in tilts)
+    assert len(pp.read_particles(out / "particles.star")) >= 15
+
+
 def test_errors_return_non_zero(tmp_path, simulated, caplog):
     code = main(["localize", "--tomograms", str(tmp_path / "missing.star"),
                  "--picks", str(simulated / "picks.star"), "-o", str(tmp_path / "x"),

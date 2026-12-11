@@ -135,7 +135,10 @@ class MatchTemplateCommand:
             help="Score of the peaks. 'zscore': Leopard-EM's (best correlation normalised over "
             "the orientations at each pixel). 'mip': the best correlation normalised over the "
             "image, which keeps the signal of particles that correlate at every orientation, "
-            "as on low-dose binned tilts; needs --peaks-per-tilt (default: zscore).",
+            "as on low-dose binned tilts. 'average': the correlation averaged over the "
+            "orientations, normalised over the image; on such tilts it finds more particles "
+            "than 'mip', whose maximum over the orientations is mostly noise. 'mip' and "
+            "'average' need --peaks-per-tilt (default: zscore).",
         )
         search.add_argument(
             "--peaks-per-tilt",

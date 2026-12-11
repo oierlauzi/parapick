@@ -1,6 +1,6 @@
 """Peaks of a template matching search (numpy/scipy only).
 
-Two scores rank the positions of a tilt image:
+Three scores rank the positions of a tilt image:
 
 ``zscore``
     Leopard-EM's scaled MIP: at every pixel, the best correlation normalised by the mean and
@@ -8,9 +8,19 @@ Two scores rank the positions of a tilt image:
     the 2DTM statistic, but on low-dose, low-resolution tilt images a particle correlates
     about equally at every orientation, and this normalisation removes its signal.
 ``mip``
-    The best correlation itself (maximum intensity projection), normalised over the whole
-    image by its median and median absolute deviation. It keeps the signal that does not
-    depend on the orientation.
+    The best correlation itself (maximum intensity projection), band-passed and normalised
+    over the whole image by its median and median absolute deviation. It keeps the signal
+    that does not depend on the orientation. The band-pass keeps what has the size of a
+    peak: smoothing removes the pixel noise of the maximum over the orientations, which
+    otherwise splits one particle into several peaks, and the high-pass removes the slow
+    variations of the sample (thickness, membranes, crowded regions), which otherwise gather
+    the peaks where the sample is dense.
+``average``
+    The correlation averaged over the orientations searched, band-passed and normalised as
+    the ``mip``. It is the correlation with the template averaged over its orientations.
+    Where a particle correlates about equally at every orientation, the best of tens of
+    thousands of correlations is mostly the largest of their noise, which the average does
+    not have: it then finds more of the particles than the ``mip``.
 
 Peaks are local maxima taken greedily in decreasing score, each at least ``separation``
 pixels from the ones already taken (as Leopard-EM's ``filter_peaks_by_distance``). They are
@@ -24,19 +34,25 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.ndimage import maximum_filter
+from scipy.ndimage import gaussian_filter, maximum_filter
 from scipy.special import erfcinv
 
 __all__ = [
+    "IMAGE_SCORES",
     "SCORES",
     "PickingSettings",
+    "band_pass",
     "find_peaks",
     "gaussian_threshold",
     "robust_normalise",
     "score_map",
 ]
 
-SCORES = ("zscore", "mip")
+SCORES = ("zscore", "mip", "average")
+IMAGE_SCORES = ("mip", "average")
+"""Scores normalised over the image: band-passed, and with no model of the false positives."""
+PICKING_VERSION = 2
+"""Bumped when peaks are taken differently, so that runs made before are picked again."""
 
 
 @dataclass(frozen=True)
@@ -63,14 +79,17 @@ class PickingSettings:
             raise ValueError(f"Unknown score {self.score!r} (choices: {', '.join(SCORES)})")
         if self.peaks_per_tilt is not None and self.peaks_per_tilt < 1:
             raise ValueError("peaks_per_tilt must be >= 1")
-        if self.score == "mip" and self.peaks_per_tilt is None:
-            raise ValueError("The 'mip' score has no false-positive model: give peaks_per_tilt")
+        if self.score in IMAGE_SCORES and self.peaks_per_tilt is None:
+            raise ValueError(
+                f"The {self.score!r} score has no false-positive model: give peaks_per_tilt"
+            )
         if not self.false_positives > 0:
             raise ValueError("false_positives must be positive")
 
     def as_dict(self) -> dict[str, object]:
         """JSON-friendly form (to record with a run)."""
         return {
+            "version": PICKING_VERSION,
             "score": self.score,
             "peaks_per_tilt": self.peaks_per_tilt,
             "false_positives": None if self.peaks_per_tilt else self.false_positives,
@@ -90,14 +109,42 @@ def robust_normalise(values: NDArray[np.floating]) -> NDArray[np.float64]:
     return (array - median) / (mad if mad > 0 else 1.0)
 
 
-def score_map(
-    score: str, *, mip: NDArray[np.floating], scaled_mip: NDArray[np.floating]
+def band_pass(
+    values: NDArray[np.floating], *, smoothing: float = 0.0, highpass: float = 0.0
 ) -> NDArray[np.float64]:
-    """The map to rank positions by, for a score name."""
+    """Difference of Gaussians: ``values`` smoothed by ``smoothing`` minus by ``highpass``.
+
+    Both are standard deviations in pixels; 0 disables that side.
+    """
+    array = np.asarray(values, dtype=np.float64)
+    smooth = gaussian_filter(array, smoothing, mode="nearest") if smoothing > 0 else array
+    if highpass > 0:
+        smooth = smooth - gaussian_filter(array, highpass, mode="nearest")
+    return smooth
+
+
+def score_map(
+    score: str,
+    *,
+    mip: NDArray[np.floating],
+    scaled_mip: NDArray[np.floating],
+    average: NDArray[np.floating] | None = None,
+    smoothing: float = 0.0,
+    highpass: float = 0.0,
+) -> NDArray[np.float64]:
+    """The map to rank positions by, for a score name.
+
+    ``smoothing`` and ``highpass`` (pixels) band-pass the ``mip`` and the ``average`` (see
+    :func:`band_pass`). ``average`` is the correlation averaged over the orientations.
+    """
     if score == "zscore":
         return np.asarray(scaled_mip, dtype=np.float64)
     if score == "mip":
-        return robust_normalise(mip)
+        return robust_normalise(band_pass(mip, smoothing=smoothing, highpass=highpass))
+    if score == "average":
+        if average is None:
+            raise ValueError("The 'average' score needs the correlation average of the search")
+        return robust_normalise(band_pass(average, smoothing=smoothing, highpass=highpass))
     raise ValueError(f"Unknown score {score!r}")
 
 

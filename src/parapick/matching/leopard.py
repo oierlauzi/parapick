@@ -171,12 +171,18 @@ RESULT_TENSORS = (
 )
 
 
+SCORE_TENSORS = ("correlation_average",)
+"""Maps of a search that only serve to score its positions (see :mod:`parapick.matching.peaks`)."""
+
+
 def read_results(path: Path) -> tuple[dict[str, Any], int]:
     """The result maps of a search (numpy arrays) and its number of projections."""
     import h5py
 
     with h5py.File(path, "r") as results:
-        tensors = {name: results["tensors"][name][()] for name in RESULT_TENSORS}
+        stored = results["tensors"]
+        tensors = {name: stored[name][()] for name in RESULT_TENSORS}
+        tensors.update({name: stored[name][()] for name in SCORE_TENSORS if name in stored})
         projections = int(results.attrs["total_projections"])
     return tensors, projections
 

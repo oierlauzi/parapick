@@ -7,7 +7,8 @@ from pathlib import Path
 
 from parapick.cli.base import add_tomograms_arguments, format_argument, read_options_from
 from parapick.formats import FormatRegistry, Role
-from parapick.gmm import INITIALIZERS, EMFitter, LocalizeConfig
+from parapick.gmm import INITIALIZERS, BackProjectedInitializer, EMFitter, LocalizeConfig
+from parapick.gmm.config import DEFAULT_OVERCOMPLETE_FACTOR
 from parapick.workflows import Selection, run_localize
 from parapick.workflows.localize import DEFAULT_ASSIGNMENT_THRESHOLD
 
@@ -112,10 +113,11 @@ class LocalizeCommand:
         model.add_argument(
             "--overcomplete-factor",
             type=float,
-            default=_DEFAULTS.overcomplete_factor,
             metavar="F",
-            help="Initial components per pick of the most crowded tilt "
-            f"(default: {_DEFAULTS.overcomplete_factor}).",
+            help="Initial components per pick of the most crowded tilt (default: "
+            f"{BackProjectedInitializer.overcomplete_factor:g} with --init backprojected, "
+            f"which places them where the picks agree; {DEFAULT_OVERCOMPLETE_FACTOR:g} "
+            "otherwise).",
         )
         model.add_argument(
             "--alpha",
@@ -162,6 +164,14 @@ class LocalizeCommand:
             help="Disable the background term (for ablations).",
         )
         model.add_argument(
+            "--use-pick-scores",
+            action="store_true",
+            help="Also model the figure of merit of the picks: a pick with a low score is "
+            "more likely to be a false positive, by as much as the picks of its tilt show. "
+            "For picks kept down to a level where most are false, e.g. --peaks-per-tilt of "
+            "match-template. Needs the background term.",
+        )
+        model.add_argument(
             "--merge-distance",
             type=float,
             metavar="ANGST",
@@ -179,7 +189,10 @@ class LocalizeCommand:
             choices=sorted(INITIALIZERS),
             default="lifted",
             help="Initialisation: 'lifted' back-projects the picks of the least tilted image at "
-            "random depths; 'uniform' draws them uniformly in the box (default: lifted).",
+            "random depths; 'uniform' draws them uniformly in the box; 'backprojected' starts "
+            "from the positions that the picks of most tilts agree on, for picks with a low "
+            "recall and many false positives on each tilt, e.g. from match-template "
+            "(default: lifted).",
         )
 
         optimisation = parser.add_argument_group("optimisation")
@@ -227,6 +240,7 @@ class LocalizeCommand:
             background_fraction=None if args.no_background else args.background_fraction,
             merge_distance=args.merge_distance,
             annealing=args.annealing,
+            use_pick_scores=args.use_pick_scores,
         )
         fitter = EMFitter(config, initializer=INITIALIZERS[args.init]())
         run_localize(

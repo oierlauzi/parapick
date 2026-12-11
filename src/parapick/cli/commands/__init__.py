@@ -21,9 +21,10 @@ def _optional_commands() -> tuple[Command, ...]:
     """Commands whose dependencies are installed (checked without importing them)."""
     if not leopard.available():
         return ()
+    from parapick.cli.commands.match_particles import MatchParticlesCommand
     from parapick.cli.commands.match_template import MatchTemplateCommand
 
-    return (MatchTemplateCommand(),)
+    return (MatchTemplateCommand(), MatchParticlesCommand())
 
 
 COMMANDS: tuple[Command, ...] = (

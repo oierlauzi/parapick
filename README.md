@@ -100,6 +100,7 @@ them.
 | `evaluate`      | Precision, recall, F1 and RMSE against a reference set. |
 | `simulate`      | Generate a synthetic dataset (geometry, ground truth, noisy picks). |
 | `match-template`| *Optional:* pick every tilt image by 2D template matching with Leopard-EM (see below). |
+| `match-particles`| *Optional:* score localised particles by matching the template over all the tilts at once (see below). |
 | `formats`       | List the available file formats, including installed plug-ins. |
 
 Common options: `--device {auto,cpu,gpu}`, `--x64`, `-v`/`-q`.
@@ -148,7 +149,56 @@ Binning by 4 with `--sampling fast` is two orders of magnitude cheaper than the 
 more true particles. On low-dose tilts, a particle correlates about equally at every
 orientation, and Leopard-EM's z-score (normalised over the orientations at each pixel) loses
 it: `--score mip --peaks-per-tilt N` ranks the peaks by the best correlation instead and keeps
-the N best of each tilt. Changing only the picking re-reads the results without searching.
+the N best of each tilt. `--score average` ranks them by the correlation averaged over the
+orientations: where a particle correlates alike at every orientation, the best of tens of
+thousands of correlations is mostly the largest of their noise, which the average does not
+have. Either map is band-passed first (smoothed over half a resolution element, high-passed
+over a quarter of the particle), so that a particle gives one peak and the dense regions of
+the sample do not gather them. Changing only the picking re-reads the results without
+searching.
+
+Picks kept that generously are mostly false. `localize --init backprojected` starts the fit
+from the positions most tilts agree on, with as many components as picks on the most crowded
+tilt, and `--use-pick-scores` lets the score of a pick tell how likely it is to be false, by
+as much as the picks of its tilt show. On EMPIAR-10499 (ribosomes in cells, 65 tilt-series of
+41 tilts binned by 4 to 6.8 Å/px, 1600 peaks per tilt), the F1 of `localize` against a 3D
+template matching of the tomograms, at one score threshold for the whole dataset, is
+0.38 with `--score mip` and four components per pick, 0.48 with one
+component per pick and the scores, and 0.53 with `--score average` too. The false
+particles left are as well supported by the picks as the true ones: single tilts at this
+dose do not tell a ribosome from another dense object of its size.
+
+**Telling the particle from other dense objects.** On binned, low-dose tilts a single image
+rarely holds enough signal to find the orientation of a particle, so the picks of
+`match-template` are the dense objects of about its size, and so are the particles `localize`
+builds from them. `match-particles` scores each of them with the template in *one orientation
+shared by all the tilts*: the matched filter of the whole tilt-series, with the CTF, dose
+and radiation damage of each tilt. It searches the orientations and small 3D shifts, replaces
+the score by the match (in standard deviations of the noise), refines the positions and
+removes duplicates:
+
+```bash
+parapick match-template --tomograms tomograms.star --template ribosome.mrc \
+    --particle-diameter 325 --binning 4 --sampling fast --score average --peaks-per-tilt 1600 \
+    -o match/
+parapick localize --tomograms match/tomograms.star --picks match/picks.star \
+    --init backprojected --use-pick-scores -o localize/
+parapick match-particles localize/particles.star --tomograms match/tomograms.star \
+    --template ribosome.mrc --particle-diameter 325 --binning 4 --min-score auto \
+    -o matched/particles.star
+```
+
+Give `match-particles` all the particles of `localize`, not a selection: it does the
+selection. Keep a generous number of peaks per tilt (several times the particles expected):
+the matching removes the false ones, but cannot find a particle that was never picked. On
+EMPIAR-10499, with the particles of `localize` from `--score mip` peaks, the F1 against the
+3D template matching went from 0.30-0.52 (`localize` alone, three tilt-series) to 0.69-0.76,
+in 7 minutes per tilt-series for 6000 positions. Positions with no particle score around
+6-7 there, the best of millions of orientations and shifts of noise. `--min-score auto` keeps
+the matches 2.5 deviations above the scores of each tilt-series, most of which are that noise
+(F1 0.64-0.74 on the same data); a number sets the threshold by hand.
+The orientation of each match is written to `<output>.matches.csv` (Leopard-EM's `ZYZ`
+angles of the rotation shared by the tilts).
 
 The template matching itself is done by Leopard-EM, developed by the Lucas lab (UC Berkeley,
 BSD-3-Clause licence); ParaPick only derives its parameters for tilt-series. If you use

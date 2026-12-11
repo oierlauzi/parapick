@@ -155,6 +155,14 @@ class BoundPicks:
         counts = np.bincount(self.tilt_indices, minlength=n_tilts)
         return list(np.split(self.coordinates[order], np.cumsum(counts)[:-1]))
 
+    def scores_per_tilt(self, n_tilts: int) -> list[NDArray[np.float64]] | None:
+        """Split the scores into one ``(M_i,)`` array per tilt, as :meth:`per_tilt`."""
+        if self.scores is None:
+            return None
+        order = self.tilt_order()
+        counts = np.bincount(self.tilt_indices, minlength=n_tilts)
+        return list(np.split(self.scores[order], np.cumsum(counts)[:-1]))
+
 
 @dataclass(frozen=True, eq=False)
 class Particles:

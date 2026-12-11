@@ -52,6 +52,8 @@ class PlannedTilt:
         Template matching parameters.
     selected
         Whether this tilt is searched.
+    particle_diameter
+        Diameter of the target (Å).
     """
 
     tilt_series: str
@@ -66,6 +68,7 @@ class PlannedTilt:
     parameters: TiltParameters
     selected: bool
     binning: int = 1
+    particle_diameter: float = 0.0
 
     @property
     def peak_separation(self) -> float:
@@ -76,6 +79,32 @@ class PlannedTilt:
         size (e.g. at different depths), so the size of the particle is not used.
         """
         return self.parameters.resolution / self.pixel_size
+
+    @property
+    def mip_smoothing(self) -> float:
+        """Smoothing of the best correlation before taking peaks (pixels).
+
+        Half a resolution element, the width of the peak of a particle.
+        """
+        return 0.5 * self.parameters.resolution / self.pixel_size
+
+    @property
+    def mip_highpass(self) -> float:
+        """High-pass of the best correlation (pixels), 0 if the diameter is unknown.
+
+        A quarter of the particle, so that what varies over more than a particle does not
+        rank the peaks.
+        """
+        return 0.25 * self.particle_diameter / self.pixel_size
+
+    @property
+    def mip_peak_separation(self) -> float:
+        """Smallest distance between two peaks of the smoothed best correlation (pixels).
+
+        An eighth of the particle, and at least one resolution element: a particle gives one
+        peak, and particles that overlap in projection still give one each.
+        """
+        return max(self.peak_separation, 0.125 * self.particle_diameter / self.pixel_size)
 
     @property
     def stem(self) -> str:
@@ -137,6 +166,7 @@ def plan_matching(
                 parameters=parameters[i],
                 selected=i in selected,
                 binning=binning,
+                particle_diameter=particle_diameter,
             )
             for i in range(ts.n_tilts)
         ]

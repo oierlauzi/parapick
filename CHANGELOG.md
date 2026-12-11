@@ -7,6 +7,37 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `match-particles` (optional, with Leopard-EM installed): scores 3D positions by matching
+  the template over all the tilts at once, with one orientation shared by the tilts (the
+  matched filter of the tilt-series, with the CTF, dose, radiation damage and whitening of
+  each tilt), searching the orientations and small 3D shifts as one matrix product. On binned
+  low-dose tilts, single-tilt template matching finds the dense objects of the size of the
+  particle; the shared orientation tells the particle from them. The score becomes the match
+  in standard deviations of the noise, positions are refined and duplicates removed;
+  orientations go to `<output>.matches.csv`; `--min-score auto` thresholds each tilt-series
+  from its own scores. EMPIAR-10499, three tilt-series binned by 4: F1 against 3D template
+  matching from 0.30-0.52 (`localize` alone) to 0.69-0.76. In Python: `parapick.matching.coherent`,
+  `parapick.workflows.match_particles`.
+- `match-template --score average`: ranks the peaks by the correlation averaged over the
+  orientations searched (band-passed and normalised over the image as `mip`). On low-dose
+  binned tilts a particle correlates alike at every orientation, and the best of tens of
+  thousands of correlations is mostly the largest of their noise. Picked from the results of
+  searches already made, without searching again.
+- `localize --use-pick-scores`: also models the figure of merit of the picks. On each tilt
+  it is Gaussian with one mean for the picks of particles and another for the background;
+  both are fitted, and shift the odds of each pick being background. A picker whose scores
+  say nothing changes nothing. For picks kept down to where most are false, which had to be
+  cut by hand before (`--min-pick-score`) or cost accuracy. The report gives the fitted
+  log-odds per unit of score of every tilt. In Python: `LocalizeConfig.use_pick_scores`,
+  `Fitter.fit(scores=...)`, `GMMFit.score_slopes`.
+- `localize --init backprojected`: starts from the local maxima of the back-projection of the
+  picks of all the tilts, with an initial pick deviation equal to its tolerance. For picks
+  with many false positives on each tilt, where the lifted start with a deviation of a
+  fraction of the box does not converge to the particles (same tilt-series: F1 0.04 to 0.50).
+- `match-template --score mip` band-passes the best correlation before taking peaks (smoothed
+  over half a resolution element, high-passed over a quarter of the particle) and keeps peaks
+  at least an eighth of the particle apart: one peak per particle, and peaks no longer gather
+  on the dense regions of the sample. Runs made before are picked again from their results.
 - `match-template` (optional, `pip install "parapick[leopard]"`, Python ≥ 3.12): 2D template
   matching of every tilt image with [Leopard-EM](https://github.com/Lucaslab-Berkeley/Leopard-EM),
   with the parameters of each tilt inferred from the acquisition. The low-pass follows the
@@ -43,6 +74,12 @@ All notable changes to this project are documented here. The format follows
   `particles.star`) that selection does not renumber.
 
 ### Changed
+- `localize --init backprojected` starts with one component per pick of the most crowded tilt
+  instead of four (`--overcomplete-factor` still sets it; the other initialisations keep
+  four). Its centres already are the positions best supported by the picks, and spare
+  components settled on chance agreements of false positives, taking picks from the
+  particles next to them. `LocalizeConfig.overcomplete_factor` defaults to `None`: the factor
+  that the initialiser suggests, or 4.
 - `unstack` runs as an asynchronous pipeline on vitrio: several batches are read and written
   at once, and each file is finished with `close_async` as soon as it is written. New
   `--in-flight` option (`in_flight=` in Python, replacing `max_pending_writes=`); `--batch-size`

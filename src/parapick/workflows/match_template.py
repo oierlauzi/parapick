@@ -41,7 +41,13 @@ import pandas as pd
 from parapick.formats import AUTO, FormatRegistry, TomogramsReadOptions, default_registry
 from parapick.formats.relion5.picks import write_picks
 from parapick.matching import leopard
-from parapick.matching.peaks import PickingSettings, find_peaks, gaussian_threshold, score_map
+from parapick.matching.peaks import (
+    IMAGE_SCORES,
+    PickingSettings,
+    find_peaks,
+    gaussian_threshold,
+    score_map,
+)
 from parapick.matching.plan import PlannedTilt, leopard_config, plan_matching, schedule_table
 from parapick.matching.schedule import SAMPLINGS, ScheduleConstants
 from parapick.tomography import PickTable
@@ -175,14 +181,25 @@ def extract_peaks(
 ) -> pd.DataFrame:
     """Peaks of a searched tilt, from its results (pixels of the searched image)."""
     tensors, projections = leopard.read_results(_result_path(output, tilt))
-    values = score_map(picking.score, mip=tensors["mip"], scaled_mip=tensors["scaled_mip"])
+    banded = picking.score in IMAGE_SCORES
+    values = score_map(
+        picking.score,
+        mip=tensors["mip"],
+        scaled_mip=tensors["scaled_mip"],
+        average=tensors.get("correlation_average"),
+        smoothing=tilt.mip_smoothing,
+        highpass=tilt.mip_highpass,
+    )
     threshold = (
         gaussian_threshold(values.size * projections, picking.false_positives)
         if picking.peaks_per_tilt is None
         else None
     )
     rows, cols = find_peaks(
-        values, separation=tilt.peak_separation, threshold=threshold, count=picking.peaks_per_tilt
+        values,
+        separation=tilt.mip_peak_separation if banded else tilt.peak_separation,
+        threshold=threshold,
+        count=picking.peaks_per_tilt,
     )
     peaks = pd.DataFrame(
         {
@@ -255,10 +272,12 @@ def run_match_template(
     false_positives
         Expected false positives per image when thresholding the peaks (``zscore``).
     score
-        Score of the peaks: ``zscore`` (Leopard-EM's) or ``mip`` (the best correlation,
-        normalised over the image), see :mod:`parapick.matching.peaks`.
+        Score of the peaks: ``zscore`` (Leopard-EM's), ``mip`` (the best correlation) or
+        ``average`` (the correlation averaged over the orientations), the last two normalised
+        over the image, see :mod:`parapick.matching.peaks`.
     peaks_per_tilt
-        Keep the best N peaks of each tilt instead of thresholding (required with ``mip``).
+        Keep the best N peaks of each tilt instead of thresholding (required with ``mip`` and
+        ``average``).
         Changing the picking alone re-extracts the peaks from the results, without searching.
     symmetry
         Symmetry of the template (e.g. ``C1``, ``D7``), to restrict the search.

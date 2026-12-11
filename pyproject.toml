@@ -144,7 +144,16 @@ warn_unreachable = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["starfile.*", "mrcfile.*", "leopard_em.*", "torch.*", "h5py.*"]
+module = [
+    "starfile.*",
+    "mrcfile.*",
+    "leopard_em.*",
+    "torch.*",
+    "torch_ctf.*",
+    "torch_fourier_slice.*",
+    "roma.*",
+    "h5py.*",
+]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
