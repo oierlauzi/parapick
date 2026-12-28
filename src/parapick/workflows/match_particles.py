@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 from scipy.spatial import cKDTree
+from scipy.stats import gaussian_kde
 
 from parapick.formats import (
     AUTO,
@@ -58,6 +59,8 @@ logger = logging.getLogger(__name__)
 PIXEL_SIZE_TOLERANCE = 0.01
 RESOLUTION_PIXELS = 4.0
 """Default resolution of the match, in searched pixels."""
+PEAK_ITERATIONS = 20
+"""Most iterations to centre the peak of the scores of noise."""
 
 
 @dataclass(frozen=True)
@@ -115,16 +118,34 @@ def remove_duplicates(
 def noise_threshold(scores: NDArray[np.float64], sigmas: float = 2.5) -> float:
     """Score above which a position is unlikely to hold no particle.
 
-    Most positions hold no particle, and their scores are those of noise: the best of the
-    orientations and shifts searched. The median of the scores and the spread of their lower
-    half (which the particles do not reach) describe that noise; the threshold is ``sigmas``
-    deviations above the median. Infinite without scores.
+    Positions with no particle score alike: the best of the orientations and shifts of the
+    noise. They make the main peak of the distribution of the scores, whose position and
+    width below it describe the noise; the threshold is ``sigmas`` widths above the peak.
+    Particles score above the peak, so the threshold does not depend on how many there are
+    (unlike with the median of the scores, which rises with them and loses the weaker
+    particles of crowded samples), as long as the peak is that of the noise. Infinite without
+    scores.
     """
     scores = np.asarray(scores, dtype=np.float64)
     if not len(scores):
         return math.inf
-    median = float(np.median(scores))
-    return median + sigmas * (median - float(np.percentile(scores, 15.865)))
+    if len(scores) < 3 or np.ptp(scores) == 0:
+        return float(np.median(scores))
+    grid = np.linspace(float(np.min(scores)), float(np.max(scores)), 512)
+    peak = float(grid[np.argmax(gaussian_kde(scores)(grid))])
+    width = _width_below(scores, peak)
+    for _ in range(PEAK_ITERATIONS):  # The top of a peak is flat: centre it on its scores
+        centre = float(np.median(scores[np.abs(scores - peak) <= 2.0 * width]))
+        shift, peak = abs(centre - peak), centre
+        width = _width_below(scores, peak)
+        if shift <= 1e-3 * width:
+            break
+    return peak + sigmas * width
+
+
+def _width_below(scores: NDArray[np.float64], peak: float) -> float:
+    """Root mean square distance to ``peak`` of the scores below it."""
+    return math.sqrt(float(np.mean((scores[scores <= peak] - peak) ** 2)))
 
 
 def _template(path: Path, pixel_size: float, binning: int) -> NDArray[np.float32]:

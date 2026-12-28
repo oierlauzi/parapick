@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows
   particle; the shared orientation tells the particle from them. The score becomes the match
   in standard deviations of the noise, positions are refined and duplicates removed;
   orientations go to `<output>.matches.csv`; `--min-score auto` thresholds each tilt-series
-  from its own scores. EMPIAR-10499, three tilt-series binned by 4: F1 against 3D template
+  from the noise in its own scores (their main peak, so it does not rise in crowded
+  tilt-series). EMPIAR-10499, three tilt-series binned by 4: F1 against 3D template
   matching from 0.30-0.52 (`localize` alone) to 0.69-0.76. In Python: `parapick.matching.coherent`,
   `parapick.workflows.match_particles`.
 - `match-template --score average`: ranks the peaks by the correlation averaged over the
