@@ -590,5 +590,18 @@ def test_match_particles_settings_and_duplicates():
     # Noise around 7 +- 1 with a tail of particles: the threshold ignores the tail
     rng = np.random.default_rng(0)
     scores = np.concatenate([rng.normal(7.0, 1.0, 2000), rng.uniform(10.0, 20.0, 300)])
-    assert noise_threshold(scores) == pytest.approx(9.75, abs=0.4)
+    assert noise_threshold(scores) == pytest.approx(9.5, abs=0.4)
     assert noise_threshold(np.empty(0)) == math.inf
+    assert noise_threshold(np.array([8.0])) == 8.0
+    assert noise_threshold(np.full(10, 8.0)) == 8.0
+
+
+@pytest.mark.parametrize("abundance", [0.0, 0.1, 0.4, 0.8])
+def test_noise_threshold_does_not_depend_on_the_abundance_of_particles(abundance):
+    from parapick.workflows.match_particles import noise_threshold
+
+    rng = np.random.default_rng(1)
+    noise = rng.normal(7.0, 0.8, 2000)
+    particles = rng.normal(13.0, 1.5, round(abundance * len(noise)))
+    # 7 + 2.5 * 0.8
+    assert noise_threshold(np.concatenate([noise, particles])) == pytest.approx(9.0, abs=0.4)

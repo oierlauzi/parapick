@@ -114,7 +114,7 @@ class MatchParticlesCommand:
         search.add_argument(
             "--min-score", metavar="SCORE|auto", type=_score,
             help="Keep the matches that score at least this. 'auto': 2.5 deviations above "
-            "the scores of each tilt-series, most of which are noise (default: keep all).",
+            "the noise of each tilt-series, taken from its own scores (default: keep all).",
         )  # fmt: skip
 
     def run(self, args: argparse.Namespace, registry: FormatRegistry) -> int:

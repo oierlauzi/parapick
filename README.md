@@ -195,8 +195,11 @@ EMPIAR-10499, with the particles of `localize` from `--score mip` peaks, the F1 
 3D template matching went from 0.30-0.52 (`localize` alone, three tilt-series) to 0.69-0.76,
 in 7 minutes per tilt-series for 6000 positions. Positions with no particle score around
 6-7 there, the best of millions of orientations and shifts of noise. `--min-score auto` keeps
-the matches 2.5 deviations above the scores of each tilt-series, most of which are that noise
-(F1 0.64-0.74 on the same data); a number sets the threshold by hand.
+the matches 2.5 deviations above that noise, read from the main peak of the scores of each
+tilt-series whatever its number of particles; a number sets the threshold by hand.
+The matches can be refined with a second `match-particles` run on them, at a finer
+`--resolution` and with a short `--search-range`: the first one finds the positions at a low
+cost, the second one tells the particles apart better.
 The orientation of each match is written to `<output>.matches.csv` (Leopard-EM's `ZYZ`
 angles of the rotation shared by the tilts).
 
